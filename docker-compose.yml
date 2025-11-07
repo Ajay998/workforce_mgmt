@@ -1,0 +1,159 @@
+# Docker Compose configuration for Workforce Management System
+version: '3.8'
+
+services:
+  # PostgreSQL Database Service
+  db:
+    # Official PostgreSQL 15 image
+    image: postgres:15
+    # Container name for easy reference
+    container_name: workforce_db
+    # Restart policy - always restart on failure
+    restart: always
+    # Environment variables for PostgreSQL initialization
+    environment:
+      # Set PostgreSQL superuser password
+      POSTGRES_PASSWORD: postgres123
+      # Set default database name
+      POSTGRES_DB: workforce_db
+      # Set PostgreSQL username
+      POSTGRES_USER: postgres
+    # Persist database data using named volume
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # Expose PostgreSQL port for external connections
+    ports:
+      - "5432:5432"
+    # Health check to ensure database is ready
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Service for caching and Celery message broker
+  redis:
+    # Official Redis 7 Alpine image for smaller size
+    image: redis:7-alpine
+    # Container name for easy reference
+    container_name: workforce_redis
+    # Restart policy
+    restart: always
+    # Expose Redis port
+    ports:
+      - "6379:6379"
+    # Persist Redis data using named volume
+    volumes:
+      - redis_data:/data
+    # Health check to ensure Redis is ready
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Django Web Application Service
+  web:
+    # Build from Dockerfile in current directory
+    build: .
+    # Container name for easy reference
+    container_name: workforce_web
+    # Command to run Django development server
+    command: python manage.py runserver 0.0.0.0:8000
+    # Mount current directory for live code reloading
+    volumes:
+      - .:/app
+      # Named volume for static files
+      - static_volume:/app/staticfiles
+      # Named volume for media files
+      - media_volume:/app/media
+    # Expose Django application port
+    ports:
+      - "8000:8000"
+    # Load environment variables from .env file
+    env_file:
+      - .env
+    # Service dependencies - wait for db and redis to be healthy
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Restart policy
+    restart: always
+
+  # Celery Worker Service for background task processing
+  celery:
+    # Use same image as web service
+    build: .
+    # Container name for easy reference
+    container_name: workforce_celery
+    # Command to start Celery worker with autoreload for development
+    command: celery -A workforce_mgmt worker --loglevel=info --autoreload
+    # Mount current directory for live code reloading
+    volumes:
+      - .:/app
+    # Load environment variables from .env file
+    env_file:
+      - .env
+    # Service dependencies - wait for web, db, and redis
+    depends_on:
+      - web
+      - db
+      - redis
+    # Restart policy
+    restart: always
+
+  # Celery Beat Service for periodic task scheduling
+  celery-beat:
+    # Use same image as web service
+    build: .
+    # Container name for easy reference
+    container_name: workforce_celery_beat
+    # Command to start Celery beat scheduler
+    command: celery -A workforce_mgmt beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    # Mount current directory for live code reloading
+    volumes:
+      - .:/app
+    # Load environment variables from .env file
+    env_file:
+      - .env
+    # Service dependencies - wait for web, db, and redis
+    depends_on:
+      - web
+      - db
+      - redis
+    # Restart policy
+    restart: always
+
+  # Flower Service for Celery monitoring (optional but recommended)
+  flower:
+    # Use same image as web service
+    build: .
+    # Container name for easy reference
+    container_name: workforce_flower
+    # Command to start Flower monitoring interface
+    command: celery -A workforce_mgmt flower --port=5555
+    # Expose Flower monitoring port
+    ports:
+      - "5555:5555"
+    # Load environment variables from .env file
+    env_file:
+      - .env
+    # Service dependencies - wait for celery and redis
+    depends_on:
+      - celery
+      - redis
+    # Restart policy
+    restart: always
+
+# Named volumes for data persistence
+volumes:
+  # PostgreSQL data volume
+  postgres_data:
+  # Redis data volume
+  redis_data:
+  # Static files volume (CSS, JS, images)
+  static_volume:
+  # Media files volume (user uploads, payslips)
+  media_volume:
